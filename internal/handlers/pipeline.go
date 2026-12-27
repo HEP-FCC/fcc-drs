@@ -47,7 +47,7 @@ func (h *Handler) AddComment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", 500)
 		return
 	}
-	h.relations.CreateMentions(id, userID, body)
+	h.syncMentions(id, userID)
 
 	req, _ := h.requests.GetByID(id)
 	h.notifier.OnActivity(req, &models.Update{RequestID: id, UserID: userID, Type: evType, Body: body})
@@ -125,6 +125,7 @@ func (h *Handler) PatchComment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", 500)
 		return
 	}
+	h.syncMentions(comment.RequestID, user.ID)
 	comment.Body = body
 	comment.Type = evType
 	h.renderPartial(w, r, "comment_view", PageData{Comment: comment})
@@ -156,6 +157,7 @@ func (h *Handler) DeleteComment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", 500)
 		return
 	}
+	h.syncMentions(comment.RequestID, user.ID)
 	req, _ := h.requests.GetByID(id)
 	stages, _ := h.updates.GetByRequestID(id)
 	h.renderPartial(w, r, "activity", PageData{Request: req, Updates: stages})

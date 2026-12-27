@@ -550,7 +550,7 @@ func (h *Handler) CreateRequest(w http.ResponseWriter, r *http.Request) {
 	activityBody := "Request submitted by " + userName
 	h.updates.Add(int(id), createdBy, models.UpdateCreated, activityBody)
 	h.notifier.OnActivity(req, &models.Update{RequestID: int(id), UserID: createdBy, Type: models.UpdateCreated, Body: activityBody})
-	h.relations.CreateMentions(int(id), createdBy, req.Description, req.Notes)
+	h.syncMentions(int(id), createdBy)
 	h.saveGeneratorCardFromForm(r, int(id), createdBy)
 
 	relTypes := r.Form["rel_type"]
@@ -723,7 +723,7 @@ func (h *Handler) PatchRequest(w http.ResponseWriter, r *http.Request) {
 		userID = user.ID
 	}
 	if section == "description" || section == "notes" {
-		h.relations.CreateMentions(id, userID, existing.Description, existing.Notes)
+		h.syncMentions(id, userID)
 	}
 	h.renderPartial(w, r, "detail_section_"+section, PageData{Request: existing})
 }
@@ -788,7 +788,7 @@ func (h *Handler) UpdateRequest(w http.ResponseWriter, r *http.Request) {
 	if user != nil {
 		userID = user.ID
 	}
-	h.relations.CreateMentions(id, userID, req.Description, req.Notes)
+	h.syncMentions(id, userID)
 
 	w.Header().Set("HX-Redirect", "/requests/"+strconv.Itoa(id))
 	w.WriteHeader(http.StatusOK)

@@ -1,12 +1,21 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 
 	"fcc-drs/internal/middleware"
 	"fcc-drs/internal/models"
 )
+
+// The request or comment is already saved. Keep the edit successful if
+// updating the derived links fails, and retry on the next text edit.
+func (h *Handler) syncMentions(requestID, userID int) {
+	if err := h.relations.SyncMentions(requestID, userID); err != nil {
+		slog.Error("sync mentions", "request_id", requestID, "error", err)
+	}
+}
 
 func (h *Handler) AddRelation(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(r.PathValue("id"))
