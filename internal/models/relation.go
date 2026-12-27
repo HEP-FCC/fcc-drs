@@ -121,20 +121,94 @@ func NewRelationStore(db *sql.DB, driver string) *RelationStore {
 	return &RelationStore{db: db, dbHelper: newHelper(driver)}
 }
 
-// CreateMentions parses DRS-N references from texts and inserts mention relations.
-// Duplicates, self-references, and references to non-existent requests are silently ignored.
-func (rs *RelationStore) CreateMentions(fromID, createdBy int, texts ...string) {
-	seen := map[int]bool{}
-	for _, text := range texts {
+// SyncMentions reconciles outgoing mentions with the saved request and its
+// comments. A reference can occur in more than one place, so removing it
+// from a single field need not remove the relation.
+func (rs *RelationStore) SyncMentions(fromID, createdBy int) error {
+	tx, err := rs.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Serialize refreshes of this request. SQLite uses a single connection.
+	q := "SELECT COALESCE(description, ''), COALESCE(notes, '') FROM dataset_requests WHERE id = ?"
+	if rs.driver == "postgres" {
+		q += " FOR NO KEY UPDATE"
+	}
+	var description, notes string
+	if err := tx.QueryRow(rs.rebind(q), fromID).Scan(&description, &notes); err != nil {
+		return err
+	}
+
+	wanted := make(map[int]bool)
+	collect := func(text string) {
 		for _, match := range refPattern.FindAllStringSubmatch(text, -1) {
-			toID, err := strconv.Atoi(match[2])
-			if err != nil || toID == fromID || seen[toID] {
-				continue
+			id, err := strconv.Atoi(match[2])
+			if err == nil && id > 0 && id != fromID {
+				wanted[id] = true
 			}
-			seen[toID] = true
-			rs.Add(fromID, toID, createdBy, RelationMentions) //nolint:errcheck
 		}
 	}
+	collect(description)
+	collect(notes)
+	comments, err := tx.Query(rs.rebind(`
+		SELECT body FROM request_activity WHERE request_id = ? AND type IN (?, ?)`),
+		fromID, UpdateComment, UpdateInternalNote)
+	if err != nil {
+		return err
+	}
+	defer comments.Close()
+	for comments.Next() {
+		var body string
+		if err := comments.Scan(&body); err != nil {
+			return err
+		}
+		collect(body)
+	}
+	if err := comments.Err(); err != nil {
+		return err
+	}
+
+	// Keep the original creator and timestamp for surviving mentions.
+	existing, err := tx.Query(rs.rebind(`
+		SELECT to_id FROM request_relations WHERE from_id = ? AND type = ?`), fromID, RelationMentions)
+	if err != nil {
+		return err
+	}
+	defer existing.Close()
+	var stale []int
+	for existing.Next() {
+		var id int
+		if err := existing.Scan(&id); err != nil {
+			return err
+		}
+		if !wanted[id] {
+			stale = append(stale, id)
+		}
+		delete(wanted, id)
+	}
+	if err := existing.Err(); err != nil {
+		return err
+	}
+
+	for _, id := range stale {
+		if _, err := tx.Exec(rs.rebind(`
+			DELETE FROM request_relations WHERE from_id = ? AND to_id = ? AND type = ?`),
+			fromID, id, RelationMentions); err != nil {
+			return err
+		}
+	}
+	for id := range wanted {
+		// Ignore references to requests that do not exist.
+		if _, err := tx.Exec(rs.rebind(`
+			INSERT INTO request_relations (from_id, to_id, type, created_by)
+			SELECT ?, id, ?, NULLIF(?, 0) FROM dataset_requests WHERE id = CAST(? AS BIGINT)`),
+			fromID, RelationMentions, createdBy, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (rs *RelationStore) Add(fromID, toID, createdBy int, relType RelationType) error {
